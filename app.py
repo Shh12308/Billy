@@ -43,7 +43,6 @@ logger = logging.getLogger("HeloXAi")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY")  # CRITICAL: Used for backend Admin access
-GROQ_API_KEY = os.getenv("GROQ_API_KEY") 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
 # Using Hugging Face for Free Image/Video Generation
@@ -53,6 +52,33 @@ TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")  # For live research & images
 LOGO_URL = os.getenv("LOGO_URL", "https://heloxai.xyz/logo.png")
 
 openai_client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+OPENAI_CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-6.3-astra")
+
+async def openai_response_text(messages: list, max_output_tokens: int = 2500) -> str:
+    """Generate a non-streaming text response using the OpenAI Responses API."""
+    if openai_client is None:
+        raise RuntimeError("OPENAI_API_KEY is not configured")
+    response = await openai_client.responses.create(
+        model=OPENAI_CHAT_MODEL,
+        input=messages,
+        max_output_tokens=max_output_tokens,
+    )
+    return response.output_text or ""
+
+async def _stream_openai_responses(messages: list, max_output_tokens: int = 2500):
+    """Stream text deltas from the OpenAI Responses API."""
+    if openai_client is None:
+        raise RuntimeError("OPENAI_API_KEY is not configured")
+    stream = await openai_client.responses.create(
+        model=OPENAI_CHAT_MODEL,
+        input=messages,
+        max_output_tokens=max_output_tokens,
+        stream=True,
+    )
+    async for event in stream:
+        if event.type == "response.output_text.delta":
+            if event.delta:
+                yield event.delta
 
 # File handling config
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50MB
@@ -1846,33 +1872,18 @@ Updated Memory:"""
 
     for attempt in range(max_retries):
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                # FIX: Using smaller model to prevent TPM conflicts
-                r = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers=get_groq_headers(),
-                    json={
-                        "model": "openai/gpt-oss-20b", 
-                        "messages": messages,
-                        "max_tokens": 300,
-                        "temperature": 0.1
-                    }
-                )
-                
-                r.raise_for_status()
-                
-                new_memory_content = r.json()["choices"][0]["message"]["content"].strip()
+            new_memory_content = (await openai_response_text(messages, max_output_tokens=300)).strip()
 
-                await _execute_supabase_with_retry(
-                    supabase.table("users").update({"memory": new_memory_content}).eq("id", user_id),
-                    description="Update User Memory (Intelligent)"
-                )
-                
-                if user_id in _session_cache:
-                    _session_cache[user_id]["memory"] = new_memory_content
-                
-                logger.info(f"Memory successfully updated for user {user_id[:8]}...")
-                return
+            await _execute_supabase_with_retry(
+                supabase.table("users").update({"memory": new_memory_content}).eq("id", user_id),
+                description="Update User Memory (Intelligent)"
+            )
+
+            if user_id in _session_cache:
+                _session_cache[user_id]["memory"] = new_memory_content
+
+            logger.info(f"Memory successfully updated for user {user_id[:8]}...")
+            return
 
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
@@ -1894,9 +1905,6 @@ Updated Memory:"""
             return
 
     logger.error(f"Failed to update memory for {user_id[:8]} after {max_retries} retries due to rate limiting.")
-
-def get_groq_headers():
-    return {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
 
 def get_openai_headers():
     return {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
@@ -2152,7 +2160,7 @@ Preserve important technical details.{file_context}"""
         async def gen():
             task = asyncio.current_task()
             try:
-                async for token in stream_groq_chat(messages):
+                async for token in stream_openai_chat(messages):
                     if task.cancelled():
                         break
                     yield sse({"type": "token", "text": token})
@@ -2163,18 +2171,8 @@ Preserve important technical details.{file_context}"""
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=STREAM_HEADERS)
 
-    async with httpx.AsyncClient() as client:
-        r = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers=get_groq_headers(),
-            json={
-                "model": "openai/gpt-oss-120b",
-                "messages": messages
-            }
-        )
-        r.raise_for_status()
-
-    return {"analysis": r.json()["choices"][0]["message"]["content"]}
+    analysis_text = await openai_response_text(messages)
+    return {"analysis": analysis_text}
 
 async def handle_image_analysis(image_bytes: bytes, stream: bool, user_prompt: str = ""):
     b64 = base64.b64encode(image_bytes).decode()
@@ -2255,56 +2253,19 @@ async def get_history(conv_id: str, limit: int = 50):
     
     return [{"role": m["role"], "content": m["content"]} for m in final_messages]
 
-async def stream_groq_chat(messages: list, model: str = "openai/gpt-oss-120b", max_tokens: int = 2500):
-    # FIX: Reduced max_tokens from 8192 to 2500 to prevent 413 TPM errors
-    max_retries = 3
-    base_wait = 5
-    
-    for attempt in range(max_retries):
+async def stream_openai_chat(messages: list, max_tokens: int = 2500):
+    """Compatibility wrapper: existing callers now stream from OpenAI."""
+    retries = 3
+    for attempt in range(retries):
         try:
-            async with httpx.AsyncClient(timeout=None) as client:
-                async with client.stream(
-                    "POST",
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers=get_groq_headers(),
-                    json={"model": model, "messages": messages, "stream": True, "max_tokens": max_tokens}
-                ) as resp:
-                    
-                    # FIX: Handle 413 TPM limit explicitly and fallback to a smaller model
-                    if resp.status_code in (429, 413):
-                        logger.warning(f"Groq limit hit ({resp.status_code}). Attempt {attempt+1}/{max_retries}.")
-                        if model == "openai/gpt-oss-120b" and resp.status_code == 413:
-                            logger.info("Falling back to openai/gpt-oss-20b due to TPM limit")
-                            model = "openai/gpt-oss-20b"
-                            max_tokens = min(max_tokens, 1500)
-                            await asyncio.sleep(2)
-                            continue
-                        await asyncio.sleep(base_wait * (attempt + 1))
-                        continue 
-
-                    if resp.status_code != 200:
-                        error_text = await resp.aread()
-                        logger.error(f"Groq API Error {resp.status_code}: {error_text}")
-                        raise Exception(f"AI Service Error ({resp.status_code})")
-
-                    async for line in resp.aiter_lines():
-                        if line.startswith("data: "):
-                            data = line[6:]
-                            if data == "[DONE]": return
-                            try:
-                                chunk = json.loads(data)
-                                delta = chunk["choices"][0]["delta"].get("content")
-                                if delta: yield delta
-                            except: pass
-                    return 
-        
-        except httpx.ConnectError:
-            logger.error("Connection failed.")
-            raise Exception("Connection failed.")
+            async for token in _stream_openai_responses(messages, max_output_tokens=max_tokens):
+                yield token
+            return
         except Exception as e:
-            logger.error(f"Stream error: {e}")
-            if attempt == max_retries - 1: raise e
-            await asyncio.sleep(2)
+            logger.error("OpenAI stream error (attempt %s/%s): %s", attempt + 1, retries, e)
+            if attempt == retries - 1:
+                raise
+            await asyncio.sleep(2 * (attempt + 1))
 
 async def handle_code_assistant(prompt: str, user: Dict[str, Any], conv_id: str, stream: bool):
     system_prompt = get_detector().get_code_system_prompt(prompt)
@@ -2328,7 +2289,7 @@ async def handle_code_assistant(prompt: str, user: Dict[str, Any], conv_id: str,
             active_streams[user["id"]] = task
             try:
                 full_text = ""
-                async for token in stream_groq_chat(messages):
+                async for token in stream_openai_chat(messages):
                     if task.cancelled():
                         break
                     full_text += token
@@ -2354,17 +2315,8 @@ async def handle_code_assistant(prompt: str, user: Dict[str, Any], conv_id: str,
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=STREAM_HEADERS)
 
-    async with httpx.AsyncClient(timeout=60) as client:
-        r = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers=get_groq_headers(),
-            # FIX: lower max_tokens
-            json={"model": "openai/gpt-oss-120b", "messages": messages, "max_tokens": 2500}
-        )
-        r.raise_for_status()
-        reply = r.json()["choices"][0]["message"]["content"]
-        
-        asyncio.create_task(_background_update_user_memory(user["id"], user_memory, prompt, reply))
+    reply = await openai_response_text(messages, max_output_tokens=2500)
+    asyncio.create_task(_background_update_user_memory(user["id"], user_memory, prompt, reply))
 
     if conv_id:
         await save_message(user["id"], conv_id, "assistant", reply)
@@ -2924,13 +2876,13 @@ Do not invent facts that contradict the results.
                     }
                 ] + history
                 logger.info(
-                    "Calling Groq stream for conversation %s",
+                    "Calling OpenAI stream for conversation %s",
                     conv_id
                 )
                 # =================================================
-                # STREAM FROM GROQ
+                # STREAM FROM OPENAI
                 # =================================================
-                async for token in stream_groq_chat(full_history):
+                async for token in stream_openai_chat(full_history):
                     if token is None:
                         continue
                     token = str(token)
@@ -3106,23 +3058,7 @@ Provide accurate, natural and context-aware translations.
         }
     ] + history
     try:
-        async with httpx.AsyncClient() as client:
-            r = await groq_request_with_retry(
-                client,
-                {
-                    "model": "openai/gpt-oss-120b",
-                    "messages": full_history,
-                    "max_tokens": 2500
-                }
-            )
-        r.raise_for_status()
-        response_data = r.json()
-        reply = (
-            response_data
-            .get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-        )
+        reply = await openai_response_text(full_history, max_output_tokens=2500)
         if not reply:
             raise RuntimeError(
                 "Model returned an empty response"
@@ -3378,7 +3314,7 @@ Be organized and clear in your analysis."""
                     "files": result.files
                 })
                 
-                async for token in stream_groq_chat(messages):
+                async for token in stream_openai_chat(messages):
                     if task.cancelled():
                         break
                     yield sse({"type": "token", "text": token})
@@ -3389,16 +3325,9 @@ Be organized and clear in your analysis."""
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=STREAM_HEADERS)
 
-    async with httpx.AsyncClient() as client:
-        r = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers=get_groq_headers(),
-            json={"model": "openai/gpt-oss-120b", "messages": messages}
-        )
-        r.raise_for_status()
-
+    archive_analysis = await openai_response_text(messages)
     return {
-        "analysis": r.json()["choices"][0]["message"]["content"],
+        "analysis": archive_analysis,
         "metadata": result.metadata,
         "files": result.files
     }
@@ -3533,41 +3462,6 @@ async def stop_generation(req: Request, res: Response):
         return {"status": "stopped"}
     return {"status": "no_active_stream"}
 
-async def groq_request_with_retry(client, payload):
-    max_retries = 5
-    for attempt in range(max_retries):
-        try:
-            r = await client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers=get_groq_headers(),
-                json=payload
-            )
-            r.raise_for_status()
-            return r
-        except httpx.HTTPStatusError as e:
-            # FIX: Handle 413 explicitly alongside 429
-            if e.response.status_code in (429, 413):
-                logger.warning(f"Groq limit hit ({e.response.status_code}). Retrying {attempt + 1}/{max_retries}...")
-                
-                # Fallback to smaller model if 413 TPM limit
-                if e.response.status_code == 413 and payload.get("model") == "openai/gpt-oss-120b":
-                    logger.info("Falling back to openai/gpt-oss-20b for non-stream request")
-                    payload["model"] = "openai/gpt-oss-20b"
-                    payload["max_tokens"] = min(payload.get("max_tokens", 1024), 1500)
-                    continue
-                    
-                error_text = e.response.text
-                match = re.search(r"Please try again in (\d+\.\d+)s", error_text)
-                if match:
-                    wait_time = float(match.group(1))
-                else:
-                    wait_time = 10.0
-
-                await asyncio.sleep(wait_time)
-            else:
-                raise
-    raise Exception("Request failed after retries")
-
 @app.post("/regenerate")
 async def regenerate(req: Request, res: Response):
     body = await req.json()
@@ -3632,7 +3526,7 @@ async def regenerate(req: Request, res: Response):
             full_history = [{"role": "system", "content": base_system}] + history
             
             full_text = ""
-            async for token in stream_groq_chat(full_history):
+            async for token in stream_openai_chat(full_history):
                 if task and task.cancelled():
                     break
                 full_text += token
