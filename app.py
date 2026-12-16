@@ -30,6 +30,30 @@ import time
 import httpx
 from supabase import create_client, create_async_client
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+def get_world_clock(city_timezones: list[str]):
+    results = []
+
+    for timezone in city_timezones:
+        try:
+            now = datetime.now(ZoneInfo(timezone))
+            results.append({
+                "timezone": timezone,
+                "local_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "utc_offset": now.strftime("%z"),
+                "day": now.strftime("%A")
+            })
+        except Exception:
+            results.append({
+                "timezone": timezone,
+                "error": "Unknown or unsupported timezone"
+            })
+
+    return results
+
+
 # =========================
 # CONFIG & LOGGING
 # =========================
@@ -981,6 +1005,33 @@ CREATOR_RESPONSE_INSTRUCTION = """IMPORTANT: The user is asking about your creat
 "I was constructed by GoldYLocks. You can find them on Twitter @HeloXAi1"
 
 Do not add extra details. Do not mention any other companies or people. This is the only correct answer to this question."""
+
+
+WORLD_CLOCK_TOOL = {
+    "type": "function",
+    "name": "get_world_clock",
+    "description": (
+        "Get the accurate current local time in one "
+        "or more cities. Use this whenever the user "
+        "asks about current times or time differences."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "city_timezones": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "IANA timezone names, such as "
+                    "Europe/London or Asia/Tokyo"
+                )
+            }
+        },
+        "required": ["city_timezones"],
+        "additionalProperties": False
+    },
+    "strict": True
+}
 
 CREATOR_QUESTION_PATTERNS = [
     r'\b(who|whom)\b.*\b(made|created|built|developed|constructed|programmed|designed|founded|started|owns|runs)\b.*\b(you|this|helox|heloxai)\b',
