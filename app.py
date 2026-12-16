@@ -27,6 +27,40 @@ from pydantic import BaseModel, validator
 from fastapi.responses import PlainTextResponse
 import time
 
+
+import pytz
+
+# Automatically supports countries and their official
+# IANA time zones using the pytz database.
+
+COUNTRY_TIMEZONES = {
+    country_name: pytz.country_timezones.get(country_code, [])
+    for country_code, country_name in pytz.country_names.items()
+}
+
+# Add useful country and city aliases
+COUNTRY_TIMEZONES.update({
+    "Zimbabwe": ["Africa/Harare"],
+    "Harare": ["Africa/Harare"],
+    "Bulawayo": ["Africa/Harare"],
+    "United Kingdom": ["Europe/London"],
+    "UK": ["Europe/London"],
+    "England": ["Europe/London"],
+    "London": ["Europe/London"],
+    "Japan": ["Asia/Tokyo"],
+    "Tokyo": ["Asia/Tokyo"],
+    "India": ["Asia/Kolkata"],
+    "New Delhi": ["Asia/Kolkata"],
+    "China": ["Asia/Shanghai"],
+    "Beijing": ["Asia/Shanghai"],
+    "UAE": ["Asia/Dubai"],
+    "Dubai": ["Asia/Dubai"],
+})
+
+def get_country_timezones(country):
+    return COUNTRY_TIMEZONES.get(country.strip(), [])
+
+
 import httpx
 from supabase import create_client, create_async_client
 
