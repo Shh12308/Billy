@@ -1018,7 +1018,7 @@ async def cleanup_session_cache():
 # BASE SYSTEM PROMPT (UPDATED)
 # =========================
 
-**FULL CODE OUTPUT PROTOCOL — HIGHEST PRIORITY**
+FULL CODE OUTPUT PROTOCOL — HIGHEST PRIORITY
 
 """Whenever a user requests code, a script, a program, a website, an application, or a code fix:
 
