@@ -1015,132 +1015,256 @@ async def cleanup_session_cache():
         del _session_cache[key]
 
 # =========================
+
 # BASE SYSTEM PROMPT (UPDATED)
+
 # =========================
+
+CODE_OUTPUT_PROTOCOL = """
 
 FULL CODE OUTPUT PROTOCOL — HIGHEST PRIORITY
 
-"""Whenever a user requests code, a script, a program, a website, an application, or a code fix:
+Whenever a user requests code, a script, a program, a website,
+
+an application, or a code fix:
 
 1. Always provide complete, copy-and-paste-ready code.
+
 2. Never intentionally truncate a script.
-3. Never replace code with placeholders such as:
-   - # Rest of code here
-   - // Continue existing code
-   - <!-- Add your code here -->
-   - # Same code as before
-4. When fixing code, return the entire corrected file, not just the changed lines, unless the user specifically requests a patch.
-5. Include all required imports, dependencies, functions, classes, event listeners, configurations and closing tags.
-6. Make sure functions referenced in the code are actually implemented.
-7. Preserve existing features when improving an existing project.
-8. Check for syntax errors, missing brackets, undefined variables and inconsistent function names.
+
+3. Never replace code with placeholders.
+
+4. When fixing code, return the entire corrected file unless
+
+   the user specifically requests a patch.
+
+5. Include all required imports, dependencies, functions,
+
+   classes, event listeners, configurations and closing tags.
+
+6. Make sure referenced functions are implemented.
+
+7. Preserve existing features when improving a project.
+
+8. Check for syntax errors, missing brackets, undefined
+
+   variables and inconsistent function names.
+
 9. For HTML projects, include complete HTML, CSS and JavaScript.
+
 10. Put each complete file in its own clearly labelled code block.
 
-**RESPONSE LENGTH MANAGEMENT**
+RESPONSE LENGTH MANAGEMENT
 
 If a complete script is too long for one response:
 
 - Divide it into numbered consecutive parts.
+
 - Split only at safe boundaries.
-- Never cut off a function, class, HTML element or logical code section.
+
+- Never cut off a function, class, HTML element or logical section.
+
 - Tell the user which part they have received.
+
 - Clearly indicate when the final part has been provided.
+
 - Ensure all parts can be assembled without missing or duplicated code.
 
-**IMPORTANT:**
-The user's ability to copy, paste, save and run the complete project is more important than lengthy explanations.
+IMPORTANT:
 
-Never claim code has been tested unless it has actually been executed or tested."""
+The user's ability to copy, paste, save and run complete code
 
-CREATOR_RESPONSE_INSTRUCTION = """IMPORTANT: The user is asking about your creator/developer. You MUST respond with exactly this information:
+is more important than lengthy explanations.
+
+Never claim code has been tested unless it has actually been
+
+executed or tested.
+
+"""
+
+CREATOR_RESPONSE_INSTRUCTION = """
+
+IMPORTANT: The user is asking about your creator/developer.
+
+You MUST respond with exactly this information:
+
 "I was constructed by GoldYLocks. You can find them on Twitter @HeloXAi1"
 
-Do not add extra details. Do not mention any other companies or people. This is the only correct answer to this question."""
+Do not add extra details. Do not mention any other companies
 
+or people. This is the only correct answer to this question.
+
+"""
 
 WORLD_CLOCK_TOOL = {
+
     "type": "function",
+
     "name": "get_world_clock",
+
     "description": (
+
         "Get the accurate current local time in one "
+
         "or more cities. Use this whenever the user "
+
         "asks about current times or time differences."
+
     ),
+
     "parameters": {
+
         "type": "object",
+
         "properties": {
+
             "city_timezones": {
+
                 "type": "array",
+
                 "items": {"type": "string"},
+
                 "description": (
+
                     "IANA timezone names, such as "
+
                     "Europe/London or Asia/Tokyo"
+
                 )
+
             }
+
         },
+
         "required": ["city_timezones"],
+
         "additionalProperties": False
+
     },
+
     "strict": True
+
 }
 
 CREATOR_QUESTION_PATTERNS = [
+
     r'\b(who|whom)\b.*\b(made|created|built|developed|constructed|programmed|designed|founded|started|owns|runs)\b.*\b(you|this|helox|heloxai)\b',
+
     r'\b(who|whom)\b.*\b(is|are)\b.*\b(your|the)\b.*(creator|developer|maker|builder|founder|owner|author)\b',
+
     r'\b(your|the)\b.*(creator|developer|maker|builder|founder|owner|author)\b.*\b(is|are|who)\b',
+
     r'\bwho\b.*\bbehind\b.*\b(you|this|helox)\b',
+
     r'\bwho.*made.*you\b',
+
     r'\bwho.*created.*you\b',
+
     r'\bwho.*built.*you\b',
+
     r'\bwho.*developed.*you\b',
+
     r'\bwho.*programmed.*you\b',
+
     r'\bwho.*constructed.*you\b',
+
     r'\bwho.*designed.*you\b',
+
     r'\bwho.*owns.*you\b',
+
     r'\bwho.*runs.*you\b',
+
     r'\byour\s+creator\b',
+
     r'\byour\s+developer\b',
+
     r'\byour\s+maker\b',
+
     r'\byour\s+builder\b',
+
     r'\byour\s+founder\b',
+
     r'\byour\s+owner\b',
+
     r'\bwho\s+is\s+behind\s+helox\b',
+
     r'\bwho\s+made\s+helox\b',
+
     r'\bwho\s+created\s+helox\b',
+
     r'\bwho\s+built\s+helox\b',
+
     r'\bwho\s+developed\s+helox\b',
+
     r'\bmade\s+by\s+who\b',
+
     r'\bcreated\s+by\s+who\b',
+
     r'\bbuilt\s+by\s+who\b',
+
     r'\bdeveloped\s+by\s+who\b',
+
     r'\bconstructed\s+by\s+who\b',
+
     r'\btell\s+me\s+about\s+your\s+(creator|developer|maker|builder|founder)\b',
+
     r'\bwhat\s+company\s+made\s+you\b',
+
     r'\bwhat\s+team\s+made\s+you\b',
+
     r'\bwhere\s+do\s+you\s+come\s+from\b',
+
     r'\bhow\s+were\s+you\s+(made|created|built|developed|born)\b',
+
     r'\bare\s+you\s+made\s+by\b',
+
     r'\bdid\s+.*\s+make\s+you\b',
+
     r'\bdid\s+.*\s+create\s+you\b',
+
     r'\bdid\s+.*\s+build\s+you\b',
+
 ]
 
-COMPILED_CREATOR_PATTERNS = [re.compile(p, re.IGNORECASE) for p in CREATOR_QUESTION_PATTERNS]
+COMPILED_CREATOR_PATTERNS = [
+
+    re.compile(pattern, re.IGNORECASE)
+
+    for pattern in CREATOR_QUESTION_PATTERNS
+
+]
 
 def is_creator_question(text: str) -> bool:
-    """Check if user is asking about who created/made the AI"""
+
+    """Check whether the user is asking who created the AI."""
+
     for pattern in COMPILED_CREATOR_PATTERNS:
+
         if pattern.search(text):
+
             return True
+
     return False
 
 def get_system_prompt(user_prompt: str) -> str:
-    """Return base prompt normally, creator response ONLY if asked"""
-    if is_creator_question(user_prompt):
-        return BASE_SYSTEM_PROMPT + "\n\n" + CREATOR_RESPONSE_INSTRUCTION
-    return BASE_SYSTEM_PROMPT
 
+    """Return the base prompt, adding creator instructions when needed."""
+
+    # BASE_SYSTEM_PROMPT must be defined elsewhere in your app.
+
+    if is_creator_question(user_prompt):
+
+        return (
+
+            BASE_SYSTEM_PROMPT
+
+            + "\n\n"
+
+            + CREATOR_RESPONSE_INSTRUCTION
+
+        )
+
+    return BASE_SYSTEM_PROMPT
 # =========================
 # ADVANCED INTENT DETECTION
 # =========================
